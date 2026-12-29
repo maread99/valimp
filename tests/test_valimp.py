@@ -1579,20 +1579,60 @@ def test_invalid_inputs_mapping_items():
         )
 
 
-INVALID_MSG_NEATED_ITEMS_0 = _msg_re(
+INVALID_MSG_NESTED_ITEMS_0 = _msg_re(
     """The following inputs to 'f' do not conform with the corresponding type annotation:
 
 a
-	Takes type <class 'tuple'> containing items that conform with <tuple[list[set[typing.Union[int, float]]], ...]>, although the received container contains item '[{0}, {1.0}, 'not a set']' of type <class 'list'>."""
+	Invalid item at [0][2]. Takes type <class 'set'> although received 'not a set' of type <class 'str'>."""
 )
 
 
-INVALID_MSG_NEATED_ITEMS_1 = _msg_re(
+INVALID_MSG_NESTED_ITEMS_1 = _msg_re(
     """The following inputs to 'f' do not conform with the corresponding type annotation:
 
 a
-	Takes type <class 'tuple'> containing items that conform with <tuple[list[set[typing.Union[int, float]]], ...]>, although the received container contains item '[{0}, {'one'}]' of type <class 'list'>."""
+	Invalid item at [0][1] (set member). Takes input that conforms with <(<class 'int'>, <class 'float'>)> although received 'one' of type <class 'str'>."""
 )
+
+
+@pytest.mark.parametrize(
+    ("value", "hint", "location", "bad_value"),
+    [
+        ([[0, "x"]], list[list[int]], "[0][1]", "x"),
+        ((1, ("x",)), tuple[int, tuple[int]], "[1][0]", "x"),
+        ({"a": [1, "x"]}, dict[str, list[int]], "['a'][1]", "x"),
+        ([{"a": "x"}], list[abc.Mapping[str, int]], "[0]['a']", "x"),
+        ([{4: 1}], list[dict[str, int]], "[0][key 4]", "4"),
+        (
+            [[{"a": ["x"]}]],
+            abc.Sequence[list[dict[str, list[int]]]],
+            "[0][0]['a'][0]",
+            "x",
+        ),
+    ],
+)
+def test_nested_item_location(value, hint, location, bad_value):
+    valid, error = m.validates_against_hint(value, hint, None)
+    assert not valid
+    assert isinstance(error, TypeError)
+    assert str(error).startswith(f"Invalid item at {location}. ")
+    assert f"received '{bad_value}'" in str(error)
+    assert m.validates_against_hint(value, hint, None, rtrn_error=False) == (
+        False,
+        None,
+    )
+    assert m.validates_against_hint(value, hint, None, no_item_validation=True) == (
+        True,
+        None,
+    )
+
+
+def test_nested_key_and_value_errors():
+    valid, error = m.validates_against_hint([{"x": "y"}], list[dict[int, int]], None)
+    assert not valid
+    assert str(error).startswith("Invalid item at [0]['x']. ")
+    assert "key 'x'" in str(error)
+    assert "value 'y'" in str(error)
 
 
 def test_nested_containers():
@@ -1607,12 +1647,12 @@ def test_nested_containers():
     assert f(([{0}, {1.0}],)) == ([{0}, {1.0}],)
 
     # invalid as inner list contains an invalid item
-    regex = re.compile("^" + INVALID_MSG_NEATED_ITEMS_0 + "$")
+    regex = re.compile("^" + INVALID_MSG_NESTED_ITEMS_0 + "$")
     with pytest.raises(m.InputsError, match=regex):
         f(([{0}, {1.0}, "not a set"],))
 
     # invalid as a set in second level of nesting contains an invalid object
-    regex = re.compile("^" + INVALID_MSG_NEATED_ITEMS_1 + "$")
+    regex = re.compile("^" + INVALID_MSG_NESTED_ITEMS_1 + "$")
     with pytest.raises(m.InputsError, match=regex):
         f(([{0}, {"one"}],))
 

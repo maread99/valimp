@@ -441,6 +441,27 @@ def validates_as_subclass(obj: Any, hint: type[Any] | typing._Final) -> bool:
         return False
 
 
+class _ItemError(TypeError):
+    """Retain the failing item's location and the reason it failed."""
+
+    location: str
+    reason: TypeError | ValueError
+
+
+def _item_error(
+    location: str, reason: TypeError | ValueError | None, message: str
+) -> _ItemError:
+    """Show the path to the invalid item when containers are nested."""
+    if isinstance(reason, _ItemError):
+        location += reason.location
+        reason = reason.reason
+        message = f"Invalid item at {location}. {reason}"
+    error = _ItemError(message)
+    error.location = location
+    error.reason = reason or TypeError(message)
+    return error
+
+
 def validates_against_hint(  # noqa: C901, PLR0911, PLR0912
     obj: Any,
     hint: type[Any] | typing._Final,
@@ -594,70 +615,86 @@ def validates_against_hint(  # noqa: C901, PLR0911, PLR0912
         origin is tuple and hint_args[-1] is Ellipsis
     ):
         sub_hint = hint_args[0]
-        for e in obj:
-            validated, _ = validates_against_hint(e, sub_hint, None, rtrn_error=False)
+        for i, e in enumerate(obj):
+            validated, error = validates_against_hint(
+                e, sub_hint, None, rtrn_error=rtrn_error
+            )
             if not validated:
                 if not rtrn_error:
                     return FAILED_SIMPLE
-                return False, TypeError(
+                return False, _item_error(
+                    " (set member)" if origin is set else f"[{i}]",
+                    error,
                     f"Takes type {origin} containing items that conform with <{hint}>,"
                     f" although the received container contains item '{e}' of type"
-                    f" {type(e)}."
+                    f" {type(e)}.",
                 )
         return VALIDATED
 
     if origin is tuple:
         for i, (e, sub_hint) in enumerate(zip(obj, hint_args)):
-            validated, _ = validates_against_hint(e, sub_hint, None, rtrn_error=False)
+            validated, error = validates_against_hint(
+                e, sub_hint, None, rtrn_error=rtrn_error
+            )
             if not validated:
                 if not rtrn_error:
                     return FAILED_SIMPLE
-                return False, TypeError(
+                return False, _item_error(
+                    f"[{i}]",
+                    error,
                     f"Takes type {origin} containing items that conform with <{hint}>,"
-                    f" although the item in position {i} is '{e}' of type {type(e)}."
+                    f" although the item in position {i} is '{e}' of type {type(e)}.",
                 )
         return VALIDATED
 
     if origin in (dict, collections.abc.Mapping):
         key_hint = hint_args[0]
-        key_error = False
+        key_error = None
         for i_k, k in enumerate(obj.keys()):  # noqa: B007
-            validated, _ = validates_against_hint(k, key_hint, None, rtrn_error=False)
+            validated, key_error = validates_against_hint(
+                k, key_hint, None, rtrn_error=rtrn_error
+            )
             if not validated:
                 if not rtrn_error:
                     return FAILED_SIMPLE
-                key_error = True
                 break
 
         val_hint = hint_args[1]
-        val_error = False
-        for i_v, v in enumerate(obj.values()):  # noqa: B007
-            validated, _ = validates_against_hint(v, val_hint, None, rtrn_error=False)
+        val_error = None
+        for i_v, (key, v) in enumerate(obj.items()):  # noqa: B007
+            validated, val_error = validates_against_hint(
+                v, val_hint, None, rtrn_error=rtrn_error
+            )
             if not validated:
                 if not rtrn_error:
                     return FAILED_SIMPLE
-                val_error = True
                 break
 
         inset = "dictionary" if origin is dict else "mapping"
         if key_error and val_error and i_k == i_v:
-            return False, TypeError(
+            return False, _item_error(
+                f"[{k!r}]",
+                None,
                 f"Takes type {origin} with keys that conform to the first argument and"
                 f" values that conform to the second argument of <{hint}>, although the"
                 f" received {inset} contains an item with key '{k}' of type {type(k)}"
-                f" and value '{v}' of type {type(v)}."
+                f" and value '{v}' of type {type(v)}.",
             )
         if key_error:
-            return False, TypeError(
+            return False, _item_error(
+                f"[key {k!r}]",
+                key_error,
                 f"Takes type {origin} with keys that conform to the first argument"
                 f" of <{hint}>, although the received {inset} contains key '{k}'"
-                f" of type {type(k)}."
+                f" of type {type(k)}.",
             )
         if val_error:
-            return False, TypeError(
+            return False, _item_error(
+                f"[{key!r}]",
+                val_error,
                 f"Takes type {origin} with values that conform to the second"
                 f" argument of <{hint}>, although the received {inset} contains"
-                f" value '{v}' of type {type(v)}."
+                f" value '{v}' of type {type(v)}.",
             )
 
         return VALIDATED
